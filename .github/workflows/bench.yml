@@ -1,0 +1,56 @@
+name: microkernel-benchmark
+
+# Cross-kernel capability comparison. The portable bench bodies (bench/) are
+# compiled against each target's shim (shims/<os>/). This workflow runs the Linux
+# baseline natively (always available on runners) and the easyos target on a
+# KVM-capable runner; seL4/other targets plug in by adding a shim + a job.
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  linux-baseline:
+    name: Linux shim baseline (native)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build + run portable benches on the Linux shim
+        run: make host
+      - name: Show results
+        run: |
+          for b in ipc_roundtrip ctx_switch mem_bandwidth; do
+            ./build/host/$b.bin | tee -a results.txt || true
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-results
+          path: results.txt
+
+  easyos:
+    name: easyos microkernel (QEMU/KVM)
+    runs-on: ubuntu-latest
+    # KVM-enabled runners: GitHub larger runners or a self-hosted KVM label.
+    # Enable the group below when such a runner is configured.
+    if: ${{ vars.MKB_RUN_EASYOS == '1' }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Checkout easy-os-kernel
+        run: |
+          git clone --depth 1 https://github.com/easydev-org/easy-os-kernel ../easy-os-kernel
+          git clone --depth 1 https://github.com/easydev-org/easy-os-userland ../easy-os-userland
+      - name: Build kernel
+        run: |
+          cd ../easy-os-kernel
+          echo "$HOME/.cargo/bin" >> $GITHUB_PATH
+          curl https://sh.rustup.rs -sSf | sh -s -- -y --profile minimal
+          . "$HOME/.cargo/env"
+          EASY_NO_RESET=1 bash build.sh
+      - name: Build bench ELFs
+        run: make easyos
+      - name: Run on KVM
+        run: sudo chmod 666 /dev/kvm || true; bash harness/easyos.sh
+
+  # seL4 (and any other microkernel) is added as another job here once its shim
+  # (shims/sel4/) exists and a build/run harness is set up. The bench bodies are
+  # unchanged — that is the whole point of the shim design.
